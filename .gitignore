@@ -33,3 +33,7 @@ go.work.sum
 
 # Smiddy local data
 .smiddy/
+
+# Local builds
+/smiddy
+/dist/
