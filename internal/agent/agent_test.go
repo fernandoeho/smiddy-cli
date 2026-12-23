@@ -77,6 +77,19 @@ func TestClaudeStreamsAToolCall(t *testing.T) {
 	}
 }
 
+func TestClaudeExplainsAMissingSignIn(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"type":"error","error":{"type":"authentication_error","message":"no key"}}`)
+	}))
+	defer server.Close()
+	_, err := NewClaude("x", "", option.WithBaseURL(server.URL), option.WithAPIKey("wrong")).Send(t.Context(), Request{})
+	if err == nil || !strings.Contains(err.Error(), "ant auth login") {
+		t.Errorf("got %v", err)
+	}
+}
+
 func TestLoopReturnsToolErrorsToClaude(t *testing.T) {
 	calls := 0
 	tool := Tool{Name: "finish", Final: true, Run: func(context.Context, json.RawMessage) (string, error) {

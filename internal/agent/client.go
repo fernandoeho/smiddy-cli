@@ -3,6 +3,9 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
@@ -53,5 +56,10 @@ func (c *Claude) Send(ctx context.Context, request Request) (*anthropic.Message,
 			return nil, err
 		}
 	}
-	return message, stream.Err()
+	err := stream.Err()
+	var apiError *anthropic.Error
+	if errors.As(err, &apiError) && apiError.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("not signed in to the Claude API. Run `ant auth login` or set ANTHROPIC_API_KEY: %w", err)
+	}
+	return message, err
 }
