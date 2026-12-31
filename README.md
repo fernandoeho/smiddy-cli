@@ -1,149 +1,136 @@
 # Smiddy CLI
 
-**Spec-driven, autonomous development sprints — powered by Claude.**
+**Runs the [Smiddy](https://github.com/fernandoeho/smiddy) pipeline with Claude, from request to reviewed code.**
 
-Smiddy CLI is a CLI tool that turns a plain-text spec into working code through an iterative, multi-agent loop. You write what you want built. Smiddy sends it to an Architect agent that plans the work, an Implementation agent that writes the code, and a Review agent that checks the result — repeating until the spec is met or the iteration budget runs out.
-
-```
-smiddy init → smiddy setup → smiddy new → (edit specs.md) → smiddy run
-```
-
----
-
-## How it works
+You describe what you want. Smiddy CLI takes it through five phases, changes the files in your project, runs your tests and checks a gate between each phase.
 
 ```
-┌─────────────┐     ┌──────────────────┐     ┌─────────────────┐
-│  specs.md   │────▶│  Architect Agent │────▶│ Implementation  │
-│  (you write)│     │  (plans the work)│     │     Agent       │
-└─────────────┘     └──────────────────┘     │  (writes code)  │
-                              ▲               └────────┬────────┘
-                              │                        │
-                    ┌─────────┴────────┐               │
-                    │  Review Agent    │◀──────────────┘
-                    │ COMPLETE / RETRY │
-                    └──────────────────┘
+requirements → design → build ⇄ review → docs
 ```
 
-Each sprint runs up to **5 iterations**. On every pass, the Architect reviews the implementation against your original spec and either marks it `COMPLETE` or refines the plan for the next iteration. All artifacts — plans, implementation reports, and review notes — are saved in `.smiddy/sprints/<n>/`.
+It uses the same prompts, specs, gates and state file as the Smiddy framework, so you can start a spec here and finish it in Claude Code or Copilot, or the other way round.
 
 ---
 
 ## Requirements
 
-- Go 1.21+
-- An [Anthropic API key](https://console.anthropic.com/)
-
----
+- An Anthropic account for the API. Sign in with `ant auth login` ([Anthropic CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)) or set `ANTHROPIC_API_KEY`
+- Python 3.10+ for the framework's gate checker
+- Git, for `smiddy init`
 
 ## Installation
 
-### From source
+Download a build from [Releases](https://github.com/fernandoeho/smiddy-cli/releases), or install with Go 1.26.2 or newer:
 
 ```bash
-git clone https://github.com/fernandoeho/smiddy.git
-cd smiddy
-go build -o smiddy .
-# move to your PATH
-mv smiddy /usr/local/bin/smiddy
+go install github.com/fernandoeho/smiddy-cli/cmd/smiddy@latest
 ```
-
-### Set your API key
-
-```bash
-export ANTHROPIC_API_KEY=sk-ant-...
-```
-
-Add that line to your shell profile (`~/.zshrc`, `~/.bashrc`) to make it permanent.
 
 ---
 
 ## Quickstart
 
 ```bash
-# 1. Initialize a new Smiddy project in your repo
-smiddy init
+git switch -c csv-export    # work on a branch
 
-# 2. Describe your project (saves .smiddy/project-goals.md)
-smiddy setup
+smiddy init                 # install the framework into .smiddy/
+# set test_command in .smiddy/config.yml, e.g. "go test ./..."
+smiddy setup                # describe your product
 
-# 3. Create a sprint and write the spec
-smiddy new
-# → opens .smiddy/sprints/1/specs.md — fill in what you want built
-
-# 4. Run the sprint
+smiddy new "CSV export" --request "Let users download their orders as CSV"
 smiddy run
-
-# 5. Check progress
-smiddy status
 ```
 
----
+Smiddy stops after each phase so you can read the result, and asks before going on. If you stop, or a phase is blocked, `smiddy run` continues from there.
+
+For a bug, use the shorter workflow, which skips design and needs a regression test:
+
+```bash
+smiddy new "Export drops last row" --bug --request "Exporting 3 rows gives 2"
+```
 
 ## Commands
 
 | Command | Description |
 |---|---|
-| `smiddy init` | Initialize a `.smiddy/` workspace in the current directory |
-| `smiddy setup` | Interactive onboarding — define project vision, audience, and constraints |
-| `smiddy new` | Create a new sprint and generate a blank `specs.md` |
-| `smiddy run` | Execute the current sprint through the full agent loop |
-| `smiddy status` | Print the current sprint's state and iteration count |
-| `smiddy clean` | Delete old sprint directories (keeps the latest) |
+| `smiddy init` | Install the framework into `.smiddy/`. Existing files are kept. `--upgrade` replaces prompts, gates, templates, docs and tools, and keeps your context, specs, decisions and standards |
+| `smiddy setup` | Fill in `.smiddy/context/product.md` by answering questions |
+| `smiddy new <name>` | Create a spec. `--request` or `--request-file` describes it, `--bug` uses the bug-fix workflow |
+| `smiddy run [spec]` | Run the remaining phases. `--yes` does not ask between phases |
+| `smiddy status` | Show every spec, its phase and its estimated cost |
+| `smiddy clean` | Delete the transcripts of finished specs |
 
 ---
 
-## Writing a spec
+## How a phase finishes
 
-After `smiddy new`, edit `.smiddy/sprints/<n>/specs.md`. A good spec is concrete:
+Claude cannot declare a phase done by saying so. It has to call a tool, and the CLI then checks:
 
-```markdown
-# Sprint 3
+- **Every phase:** the framework's gate checker passes.
+- **Build and Docs:** your test command passes.
+- **Review:** the report has one clear decision. `Changes required` sends the work back to Build with the report.
 
-## Goal
-Add a REST endpoint POST /users that creates a new user in the database.
+Claude sees what failed and can fix it. After five rejected attempts, or `max_iterations` review rounds, the run stops and tells you why.
 
-## Acceptance criteria
-- Validates that email and name are present
-- Returns 201 with the created user object on success
-- Returns 422 with a JSON error body on validation failure
-- Writes an integration test covering both cases
+## Configuration
+
+`.smiddy/config.yml`:
+
+| Setting | Default | Description |
+|---|---|---|
+| `model` | `claude-opus-5-6` | Any Claude model ID that supports tool use |
+| `effort` | `medium` | `low`, `medium`, `high`, `xhigh` or `max`. Leave empty for models without effort support |
+| `test_command` | none | Runs in your shell from the project root. Required from the Build phase on |
+| `max_iterations` | `5` | Build and review rounds per run |
+| `max_turns` | `100` | Model calls per phase |
+| `knowledge_base` | off | See below |
+
+Claude Opus 5.6 is not available to organizations with zero data retention. Choose another model if that applies to you.
+
+### BrainHub (optional)
+
+The CLI can look up past decisions on a BrainHub server during Requirements and Design:
+
+```yaml
+knowledge_base:
+  url: https://brains.example.com/mcp
+  token_env: BRAIN_TOKEN
+  brains: [my-project]
+  propose_notes: true
 ```
 
-The more precise your spec, the fewer iterations the agent needs.
+The token is read from the environment variable you name. Claude only gets the tools that read, plus `capture_note` in the Docs phase if `propose_notes` is on. Those notes are always drafts for a person to review. If the server can't be reached, the run continues without it.
 
 ---
 
-## Project workspace
+## What Claude can and cannot do
 
+- It can read files in your project, and those contents are sent to the Claude API. `.git`, `.env` files and common key files are left out.
+- Requirements and Design can write only the spec and design documents. Build and Docs can change any project file outside `.smiddy/`. Review cannot change anything.
+- It has no shell. The only command it can run is your `test_command`.
+
+**This is not a sandbox.** Your tests run code that Claude wrote, with your permissions. The CLI removes its own API credentials from the tests' environment, but nothing else. Work on a branch, read the diff, and use a container if you need real isolation.
+
+Transcripts are saved in `.smiddy/runs/`, which Git ignores. They can quote your files.
+
+Costs are estimates from list prices built into the CLI. Your Anthropic Console has the real numbers.
+
+---
+
+## Upgrading from 0.1
+
+0.1 kept its own format in `.smiddy/sprints/`, which this version does not read. Run `smiddy init` to add the framework next to it, move anything useful from `project-goals.md` and `project-map.md` into `.smiddy/context/`, and create specs with `smiddy new`. Nothing from 0.1 is deleted.
+
+## Development
+
+```bash
+git clone https://github.com/fernandoeho/smiddy.git
+git clone https://github.com/fernandoeho/smiddy-cli.git
+cd smiddy-cli
+go test ./...
 ```
-.smiddy/
-├── project-goals.md        # Vision, audience, constraints (smiddy setup)
-├── project-map.md          # Architecture and key dependencies (edit manually)
-└── sprints/
-    └── 1/
-        ├── specs.md        # Your input — what to build
-        ├── architect-plan.md
-        ├── implementation-1.md
-        ├── review-1.md
-        └── status.md
-```
 
-`project-goals.md` and `project-map.md` are injected into every sprint prompt as context. Keep them up to date as your project evolves.
-
----
-
-## Agents
-
-Smiddy uses three Claude-powered roles on every sprint:
-
-**Architect** — reads your spec and project context, breaks the work into numbered tasks, produces a structured plan.
-
-**Implementation Agent** — takes the architect's plan and writes the code, reporting every file touched.
-
-**Review Agent** — compares the implementation report against the original spec. If everything is covered, it emits `COMPLETE`. Otherwise it refines the plan and hands it back to the implementation agent for another pass.
-
----
+The pipeline tests use the framework checkout next to this one, or the path in `SMIDDY_FRAMEWORK`. They do not call the Claude API. Pushing a `v*` tag builds a release for Linux, macOS and Windows.
 
 ## License
 
